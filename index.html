@@ -4,7 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Girl Voice Call</title>
-    <!-- तेज़ और भरोसेमंद कनेक्शन के लिए MQTT WebRTC -->
     <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
     <style>
         body {
@@ -100,27 +99,44 @@
     // 1. यहाँ अपनी ElevenLabs की API Key और Voice ID डालें
     // ==========================================
     const ELEVENLABS_API_KEY = "sk_147da06ee9b6c035fd031af02b403af55b05f8a4d8a56b95"; 
-    const VOICE_ID = "cgSgspJ2msm6clMCkdW9"; // यहाँ लड़की की Voice ID डालें
+    const VOICE_ID = "cgSgspJ2msm6clMCkdW9"; // Sarah (Free Girl Voice)
     // ==========================================
 
     const myId = Math.floor(100000 + Math.random() * 900000).toString();
-    const topicPrefix = "aigirlcall_v1_";
+    const topicPrefix = "aigirlcall_v2_";
     let client = null;
     let pc = null;
     let targetId = null;
     let mediaRecorder = null;
     let audioChunks = [];
-    let audioContext = new (window.AudioContext || window.webkitAudioContext)();
-    let streamDestination = audioContext.createMediaStreamDestination();
+    let audioContext = null;
+    let streamDestination = null;
 
     const rtcConfig = {
         iceServers: [
             { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'stun:stun1.l.google.com:19302' }
+            { urls: 'stun:stun1.l.google.com:19302' },
+            { urls: 'stun:stun2.l.google.com:19302' }
         ]
     };
 
-    // पेज खुलते ही तुरंत तेज़ सर्वर से जुड़ें
+    function initAudioEngine() {
+        if (!audioContext) {
+            audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            streamDestination = audioContext.createMediaStreamDestination();
+            // एक हल्का साइलेंट ऑसिलेटर चालू रखें ताकि WebRTC ऑडियो चैनल कभी बंद न हो
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+            gainNode.gain.value = 0.0001; 
+            oscillator.connect(gainNode);
+            gainNode.connect(streamDestination);
+            oscillator.start();
+        }
+        if (audioContext.state === 'suspended') {
+            audioContext.resume();
+        }
+    }
+
     function initSignaling() {
         client = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
 
@@ -135,6 +151,7 @@
             targetId = data.from;
 
             if (data.type === 'offer') {
+                initAudioEngine();
                 document.getElementById('status').innerText = "कॉल आ रही है, जुड़ रहा है...";
                 createPeerConnection();
                 await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
@@ -156,10 +173,6 @@
                 resetUI();
             }
         });
-
-        client.on('error', () => {
-            document.getElementById('status').innerText = "⚠️ इंटरनेट कनेक्शन चेक करें";
-        });
     }
 
     function sendSignal(toId, payload) {
@@ -170,7 +183,7 @@
     function createPeerConnection() {
         pc = new RTCPeerConnection(rtcConfig);
         
-        // AI वॉइस स्ट्रीम को कॉल में जोड़ें
+        // ऑडियो स्ट्रीम को कॉल में जोड़ें
         streamDestination.stream.getTracks().forEach(track => {
             pc.addTrack(track, streamDestination.stream);
         });
@@ -184,7 +197,10 @@
         pc.ontrack = (event) => {
             const audio = document.getElementById('remote-audio');
             audio.srcObject = event.streams[0];
-            document.getElementById('status').innerText = "✅ कनेक्ट हो गया! गुलाबी बटन दबाकर बोलें";
+            audio.volume = 1.0;
+            audio.play().catch(() => {
+                document.getElementById('status').innerText = "🔊 आवाज़ सुनने के लिए स्क्रीन पर कहीं भी टैप करें!";
+            });
         };
     }
 
@@ -194,6 +210,7 @@
             alert("पहले दोस्त की 6-अंकों की ID डालें!");
             return;
         }
+        initAudioEngine();
         document.getElementById('status').innerText = "कॉल लग रही है...";
         createPeerConnection();
 
@@ -206,11 +223,14 @@
         document.getElementById('call-btn').style.display = 'none';
         document.getElementById('talk-btn').style.display = 'block';
         document.getElementById('end-btn').style.display = 'block';
-        document.getElementById('status').innerText = "✅ कनेक्ट हो गया! गुलाबी बटन दबाकर बोलें";
+        document.getElementById('status').innerText = "✅ कॉल जुड़ गई! गुलाबी बटन दबाकर बोलें";
+        
+        const audio = document.getElementById('remote-audio');
+        if (audio.srcObject) audio.play().catch(() => {});
     }
 
     async function startSpeaking() {
-        if (audioContext.state === 'suspended') await audioContext.resume();
+        initAudioEngine();
         document.getElementById('status').innerText = "🔴 बोलिए... (रिकॉर्ड हो रहा है)";
         audioChunks = [];
 
@@ -218,7 +238,9 @@
             const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
             mediaRecorder = new MediaRecorder(micStream);
             
-            mediaRecorder.ondataavailable = (e) => audioChunks.push(e.data);
+            mediaRecorder.ondataavailable = (e) => {
+                if (e.data.size > 0) audioChunks.push(e.data);
+            };
             mediaRecorder.onstop = async () => {
                 micStream.getTracks().forEach(track => track.stop());
                 await convertVoiceDirectly();
@@ -254,7 +276,7 @@
 
             if (!response.ok) {
                 const err = await response.json();
-                document.getElementById('status').innerText = "❌ एरर: " + (err.detail?.message || "API Key या क्रेडिट चेक करें");
+                document.getElementById('status').innerText = "❌ एरर: " + (err.detail?.message || "API चेक करें");
                 return;
             }
 
@@ -263,12 +285,14 @@
             
             const source = audioContext.createBufferSource();
             source.buffer = audioBuffer;
+            
+            // बदली हुई आवाज़ को कॉल पर दोस्त को भेजें
             source.connect(streamDestination);
             source.start(0);
 
-            document.getElementById('status').innerText = "🔊 दोस्त को लड़की की आवाज़ जा रही है!";
+            document.getElementById('status').innerText = "✅ लड़की की आवाज़ भेज दी गई!";
         } catch (err) {
-            document.getElementById('status').innerText = "❌ नेटवर्क या API एरर आया!";
+            document.getElementById('status').innerText = "❌ आवाज़ भेजने में एरर आया!";
         }
     }
 

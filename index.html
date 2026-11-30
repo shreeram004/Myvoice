@@ -4,7 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Girl Voice Call</title>
-    <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <!-- तेज़ और भरोसेमंद कनेक्शन के लिए MQTT WebRTC -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
     <style>
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
@@ -36,11 +37,11 @@
         }
         .id-box span {
             display: block;
-            font-size: 22px;
+            font-size: 24px;
             font-weight: bold;
             color: #4ade80;
             margin-top: 5px;
-            letter-spacing: 2px;
+            letter-spacing: 3px;
             user-select: all;
         }
         input {
@@ -76,7 +77,7 @@
     
     <div class="id-box">
         आपकी Call ID (दोस्त को भेजें):
-        <span id="my-id">ID बन रही है...</span>
+        <span id="my-id">कनेक्ट हो रहा है...</span>
     </div>
 
     <input type="text" id="peer-id-input" placeholder="दोस्त की 6-अंकों की ID डालें">
@@ -90,8 +91,8 @@
 
     <button class="btn btn-end" id="end-btn" onclick="endCall()">❌ कॉल काटें</button>
 
-    <div id="status">तैयार है (Ready)</div>
-    <audio id="remote-audio" autoplay></audio>
+    <div id="status">सर्वर से जुड़ रहा है...</div>
+    <audio id="remote-audio" autoplay playsinline></audio>
 </div>
 
 <script>
@@ -99,58 +100,113 @@
     // 1. यहाँ अपनी ElevenLabs की API Key और Voice ID डालें
     // ==========================================
     const ELEVENLABS_API_KEY = "sk_0377c72b906c46ee3e322ef963a745fd9a2b520c893d28f7"; 
-    const VOICE_ID = "RDWdsTU6N02BFftbIEAp"; // यहाँ लड़की की Voice ID डालें (अभी Rachel की सेट है)
+    const VOICE_ID = "RDWdsTU6N02BFftbIEAp"; // यहाँ लड़की की Voice ID डालें
     // ==========================================
 
-    let peer = null;
-    let currentCall = null;
+    const myId = Math.floor(100000 + Math.random() * 900000).toString();
+    const topicPrefix = "aigirlcall_v1_";
+    let client = null;
+    let pc = null;
+    let targetId = null;
     let mediaRecorder = null;
     let audioChunks = [];
     let audioContext = new (window.AudioContext || window.webkitAudioContext)();
     let streamDestination = audioContext.createMediaStreamDestination();
 
-    function initPeer() {
-        const shortId = Math.floor(100000 + Math.random() * 900000).toString();
-        peer = new Peer(shortId);
+    const rtcConfig = {
+        iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' }
+        ]
+    };
 
-        peer.on('open', (id) => {
-            document.getElementById('my-id').innerText = id;
+    // पेज खुलते ही तुरंत तेज़ सर्वर से जुड़ें
+    function initSignaling() {
+        client = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+
+        client.on('connect', () => {
+            client.subscribe(topicPrefix + myId);
+            document.getElementById('my-id').innerText = myId;
             document.getElementById('status').innerText = "✅ ऑनलाइन! कॉल के लिए तैयार";
         });
 
-        peer.on('call', (call) => {
-            document.getElementById('status').innerText = "कॉल आ रही है...";
-            call.answer(streamDestination.stream);
-            handleCallEvents(call);
+        client.on('message', async (topic, message) => {
+            const data = JSON.parse(message.toString());
+            targetId = data.from;
+
+            if (data.type === 'offer') {
+                document.getElementById('status').innerText = "कॉल आ रही है, जुड़ रहा है...";
+                createPeerConnection();
+                await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                sendSignal(targetId, { type: 'answer', answer: answer });
+                showCallUI();
+            } 
+            else if (data.type === 'answer') {
+                await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+                showCallUI();
+            } 
+            else if (data.type === 'candidate' && pc) {
+                try {
+                    await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+                } catch (e) {}
+            } 
+            else if (data.type === 'bye') {
+                resetUI();
+            }
+        });
+
+        client.on('error', () => {
+            document.getElementById('status').innerText = "⚠️ इंटरनेट कनेक्शन चेक करें";
         });
     }
 
-    window.onload = initPeer;
+    function sendSignal(toId, payload) {
+        payload.from = myId;
+        client.publish(topicPrefix + toId, JSON.stringify(payload));
+    }
 
-    function startCall() {
-        const friendId = document.getElementById('peer-id-input').value.trim();
-        if (!friendId) {
-            alert("पहले दोस्त की ID डालें!");
+    function createPeerConnection() {
+        pc = new RTCPeerConnection(rtcConfig);
+        
+        // AI वॉइस स्ट्रीम को कॉल में जोड़ें
+        streamDestination.stream.getTracks().forEach(track => {
+            pc.addTrack(track, streamDestination.stream);
+        });
+
+        pc.onicecandidate = (event) => {
+            if (event.candidate && targetId) {
+                sendSignal(targetId, { type: 'candidate', candidate: event.candidate });
+            }
+        };
+
+        pc.ontrack = (event) => {
+            const audio = document.getElementById('remote-audio');
+            audio.srcObject = event.streams[0];
+            document.getElementById('status').innerText = "✅ कनेक्ट हो गया! गुलाबी बटन दबाकर बोलें";
+        };
+    }
+
+    async function startCall() {
+        targetId = document.getElementById('peer-id-input').value.trim();
+        if (!targetId) {
+            alert("पहले दोस्त की 6-अंकों की ID डालें!");
             return;
         }
         document.getElementById('status').innerText = "कॉल लग रही है...";
-        const call = peer.call(friendId, streamDestination.stream);
-        handleCallEvents(call);
+        createPeerConnection();
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        sendSignal(targetId, { type: 'offer', offer: offer });
     }
 
-    function handleCallEvents(call) {
-        currentCall = call;
+    function showCallUI() {
         document.getElementById('call-btn').style.display = 'none';
         document.getElementById('talk-btn').style.display = 'block';
         document.getElementById('end-btn').style.display = 'block';
-
-        call.on('stream', (remoteStream) => {
-            document.getElementById('status').innerText = "✅ कनेक्ट हो गया! गुलाबी बटन दबाकर बोलें";
-            const audio = document.getElementById('remote-audio');
-            audio.srcObject = remoteStream;
-        });
-
-        call.on('close', resetUI);
+        document.getElementById('status').innerText = "✅ कनेक्ट हो गया! गुलाबी बटन दबाकर बोलें";
     }
 
     async function startSpeaking() {
@@ -158,7 +214,82 @@
         document.getElementById('status').innerText = "🔴 बोलिए... (रिकॉर्ड हो रहा है)";
         audioChunks = [];
 
-        const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        mediaRecorder = new MediaRecorder(micStream);
-        
-        mediaRecorder.ondataavailable = (e)
+        try {
+            const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            mediaRecorder = new MediaRecorder(micStream);
+            
+            mediaRecorder.ondataavailable = (e) => audioChunks.push(e.data);
+            mediaRecorder.onstop = async () => {
+                micStream.getTracks().forEach(track => track.stop());
+                await convertVoiceDirectly();
+            };
+
+            mediaRecorder.start();
+        } catch (err) {
+            document.getElementById('status').innerText = "❌ Chrome में माइक की अनुमति (Allow) दें!";
+        }
+    }
+
+    function stopSpeaking() {
+        if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+            mediaRecorder.stop();
+            document.getElementById('status').innerText = "⏳ AI लड़की की आवाज़ बना रहा है...";
+        }
+    }
+
+    async function convertVoiceDirectly() {
+        const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+        const formData = new FormData();
+        formData.append('audio', audioBlob, 'voice.webm');
+        formData.append('model_id', 'eleven_multilingual_sts_v2');
+
+        try {
+            const response = await fetch(`https://api.elevenlabs.io/v1/speech-to-speech/${VOICE_ID}?output_format=mp3_44100_128`, {
+                method: 'POST',
+                headers: {
+                    'xi-api-key': ELEVENLABS_API_KEY
+                },
+                body: formData
+            });
+
+            if (!response.ok) {
+                const err = await response.json();
+                document.getElementById('status').innerText = "❌ एरर: " + (err.detail?.message || "API Key या क्रेडिट चेक करें");
+                return;
+            }
+
+            const arrayBuffer = await response.arrayBuffer();
+            const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
+            
+            const source = audioContext.createBufferSource();
+            source.buffer = audioBuffer;
+            source.connect(streamDestination);
+            source.start(0);
+
+            document.getElementById('status').innerText = "🔊 दोस्त को लड़की की आवाज़ जा रही है!";
+        } catch (err) {
+            document.getElementById('status').innerText = "❌ नेटवर्क या API एरर आया!";
+        }
+    }
+
+    function endCall() {
+        if (targetId) sendSignal(targetId, { type: 'bye' });
+        resetUI();
+    }
+
+    function resetUI() {
+        if (pc) {
+            pc.close();
+            pc = null;
+        }
+        document.getElementById('status').innerText = "कॉल समाप्त हो गई।";
+        document.getElementById('call-btn').style.display = 'block';
+        document.getElementById('talk-btn').style.display = 'none';
+        document.getElementById('end-btn').style.display = 'none';
+    }
+
+    window.onload = initSignaling;
+</script>
+
+</body>
+</html>

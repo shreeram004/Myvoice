@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Girl Voice Call</title>
+    <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #0f172a;
+            color: #ffffff;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 15px;
+        }
+        .card {
+            background: #1e293b;
+            padding: 25px;
+            border-radius: 16px;
+            width: 100%;
+            max-width: 390px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+            text-align: center;
+        }
+        h2 { margin-top: 0; color: #f472b6; }
+        .id-box {
+            background: #0f172a;
+            padding: 12px;
+            border-radius: 10px;
+            margin: 15px 0;
+            border: 1px dashed #38bdf8;
+        }
+        .id-box span {
+            display: block;
+            font-size: 22px;
+            font-weight: bold;
+            color: #4ade80;
+            margin-top: 5px;
+            letter-spacing: 2px;
+            user-select: all;
+        }
+        input {
+            width: 90%;
+            padding: 12px;
+            border-radius: 8px;
+            border: none;
+            margin-bottom: 12px;
+            font-size: 16px;
+            text-align: center;
+        }
+        .btn {
+            width: 100%;
+            padding: 14px;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            margin-bottom: 10px;
+        }
+        .btn-call { background: #22c55e; color: white; }
+        .btn-talk { background: #ec4899; color: white; display: none; user-select: none; }
+        .btn-talk:active { background: #be185d; transform: scale(0.98); }
+        .btn-end { background: #ef4444; color: white; display: none; }
+        #status { font-size: 14px; color: #fbbf24; margin-top: 10px; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h2>🎙️ AI Girl Voice Call</h2>
+    
+    <div class="id-box">
+        आपकी Call ID (दोस्त को भेजें):
+        <span id="my-id">ID बन रही है...</span>
+    </div>
+
+    <input type="text" id="peer-id-input" placeholder="दोस्त की 6-अंकों की ID डालें">
+    <button class="btn btn-call" id="call-btn" onclick="startCall()">📞 कॉल कनेक्ट करें</button>
+    
+    <button class="btn btn-talk" id="talk-btn" 
+        onmousedown="startSpeaking()" onmouseup="stopSpeaking()" 
+        ontouchstart="startSpeaking()" ontouchend="stopSpeaking()">
+        🎤 दबाकर बोलें (Hold to Speak)
+    </button>
+
+    <button class="btn btn-end" id="end-btn" onclick="endCall()">❌ कॉल काटें</button>
+
+    <div id="status">तैयार है (Ready)</div>
+    <audio id="remote-audio" autoplay></audio>
+</div>
+
+<script>
+    // ==========================================
+    // 1. यहाँ अपनी ElevenLabs की API Key और Voice ID डालें
+    // ==========================================
+    const ELEVENLABS_API_KEY = "sk_0377c72b906c46ee3e322ef963a745fd9a2b520c893d28f7"; 
+    const VOICE_ID = "RDWdsTU6N02BFftbIEAp"; // यहाँ लड़की की Voice ID डालें (अभी Rachel की सेट है)
+    // ==========================================
+
+    let peer = null;
+    let currentCall = null;
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    let streamDestination = audioContext.createMediaStreamDestination();
+
+    function initPeer() {
+        const shortId = Math.floor(100000 + Math.random() * 900000).toString();
+        peer = new Peer(shortId);
+
+        peer.on('open', (id) => {
+            document.getElementById('my-id').innerText = id;
+            document.getElementById('status').innerText = "✅ ऑनलाइन! कॉल के लिए तैयार";
+        });
+
+        peer.on('call', (call) => {
+            document.getElementById('status').innerText = "कॉल आ रही है...";
+            call.answer(streamDestination.stream);
+            handleCallEvents(call);
+        });
+    }
+
+    window.onload = initPeer;
+
+    function startCall() {
+        const friendId = document.getElementById('peer-id-input').value.trim();
+        if (!friendId) {
+            alert("पहले दोस्त की ID डालें!");
+            return;
+        }
+        document.getElementById('status').innerText = "कॉल लग रही है...";
+        const call = peer.call(friendId, streamDestination.stream);
+        handleCallEvents(call);
+    }
+
+    function handleCallEvents(call) {
+        currentCall = call;
+        document.getElementById('call-btn').style.display = 'none';
+        document.getElementById('talk-btn').style.display = 'block';
+        document.getElementById('end-btn').style.display = 'block';
+
+        call.on('stream', (remoteStream) => {
+            document.getElementById('status').innerText = "✅ कनेक्ट हो गया! गुलाबी बटन दबाकर बोलें";
+            const audio = document.getElementById('remote-audio');
+            audio.srcObject = remoteStream;
+        });
+
+        call.on('close', resetUI);
+    }
+
+    async function startSpeaking() {
+        if (audioContext.state === 'suspended') await audioContext.resume();
+        document.getElementById('status').innerText = "🔴 बोलिए... (रिकॉर्ड हो रहा है)";
+        audioChunks = [];
+
+        const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaRecorder = new MediaRecorder(micStream);
+        
+        mediaRecorder.ondataavailable = (e)
